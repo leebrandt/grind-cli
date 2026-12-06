@@ -68,6 +68,9 @@ func (f *fakeGit) CommitAddDate(repoPath, branch, path string) (time.Time, error
 
 func (f *fakeGit) HasChanges(worktreePath string) (bool, error) { return f.dirty, nil }
 
+// StatusShort satisfies git.Git; these tests never inspect saved messages.
+func (f *fakeGit) StatusShort(worktreePath string) (string, error) { return "", nil }
+
 func (f *fakeGit) MoveWorktree(repoPath, from, to string) error {
 	if f.moveErr != nil {
 		return f.moveErr

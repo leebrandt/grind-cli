@@ -32,9 +32,13 @@ type fakeGit struct {
 	commitErr       error
 	mergeErr        error
 	hasChanges      bool
-	remoteURL       string
-	pushAll         int
-	pushErr         error
+	// statusShort is what StatusShort returns for any worktree. Save and
+	// SaveWorkspace each inspect exactly one worktree per call, so a single
+	// value is enough to drive them.
+	statusShort string
+	remoteURL   string
+	pushAll     int
+	pushErr     error
 }
 
 type fakeCommit struct {
@@ -84,6 +88,12 @@ func (f *fakeGit) HasChanges(worktreePath string) (bool, error) {
 		return f.dirtyWorktrees[worktreePath], nil
 	}
 	return f.hasChanges, nil
+}
+
+// StatusShort stands in for `git status --short`: the test sets the exact
+// text save will use as its default commit message.
+func (f *fakeGit) StatusShort(worktreePath string) (string, error) {
+	return f.statusShort, nil
 }
 
 func (f *fakeGit) CommitAll(worktreePath, message string) error {

@@ -1598,3 +1598,165 @@ func TestCommitAddDate(t *testing.T) {
 		t.Errorf("CommitAddDate(unknown branch) = %v, want zero time", noBranch)
 	}
 }
+
+// TestStatusShort is the regression guard for the TrimSpace trap: a status
+// line's leading space is part of its two-column code, so StatusShort must
+// preserve it while still stripping the trailing newline git adds.
+func TestStatusShort(t *testing.T) {
+	t.Run("clean worktree", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		if got != "" {
+			t.Errorf("StatusShort() = %q, want empty on a clean worktree", got)
+		}
+	})
+
+	t.Run("modified tracked file keeps its leading space", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		file := filepath.Join(main, "file.md")
+		if err := os.WriteFile(file, []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Commit(main, "Add file.md", "file.md"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		// The exact bytes matter: " M file.md", not "M file.md".
+		if got != " M file.md" {
+			t.Errorf("StatusShort() = %q, want %q", got, " M file.md")
+		}
+	})
+
+	t.Run("untracked file", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		if err := os.WriteFile(filepath.Join(main, "new.md"), []byte("new\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		if got != "?? new.md" {
+			t.Errorf("StatusShort() = %q, want %q", got, "?? new.md")
+		}
+	})
+
+	t.Run("deleted tracked file", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		file := filepath.Join(main, "gone.md")
+		if err := os.WriteFile(file, []byte("here\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Commit(main, "Add gone.md", "gone.md"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		if got != " D gone.md" {
+			t.Errorf("StatusShort() = %q, want %q", got, " D gone.md")
+		}
+	})
+
+	t.Run("multiple lines without a trailing newline", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		file := filepath.Join(main, "chapter-3.md")
+		if err := os.WriteFile(file, []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Commit(main, "Add chapter-3.md", "chapter-3.md"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(main, "notes.md"), []byte("notes\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		want := " M chapter-3.md\n?? notes.md"
+		if got != want {
+			t.Errorf("StatusShort() = %q, want %q", got, want)
+		}
+		// Redundant with the exact match above, but stated separately so a
+		// future refactor that reintroduces trimming fails loudly here too.
+		if strings.HasSuffix(got, "\n") {
+			t.Errorf("StatusShort() has a trailing newline: %q", got)
+		}
+		if strings.Contains(got, "\x1b") {
+			t.Errorf("StatusShort() contains an ANSI escape: %q", got)
+		}
+	})
+
+	// Config immunity guards REQ-011 ("the message is the status lines
+	// only"). Plain `--short` would honour all three of these and corrupt the
+	// message; `--porcelain --untracked-files=normal` ignores the first two and
+	// overrides the third.
+	t.Run("ignores colour, branch and untracked config", func(t *testing.T) {
+		_, main := newBareRepoWithMain(t)
+		g := New()
+
+		for _, kv := range [][2]string{
+			{"color.status", "always"},          // would paint ANSI escapes
+			{"status.branch", "true"},           // would prepend "## main"
+			{"status.showUntrackedFiles", "no"}, // would hide untracked files
+		} {
+			if err := run(main, "config", kv[0], kv[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		file := filepath.Join(main, "file.md")
+		if err := os.WriteFile(file, []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Commit(main, "Add file.md", "file.md"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(main, "new.md"), []byte("new\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := g.StatusShort(main)
+		if err != nil {
+			t.Fatalf("StatusShort() error = %v", err)
+		}
+		want := " M file.md\n?? new.md"
+		if got != want {
+			t.Errorf("StatusShort() = %q, want %q (config leaked through)", got, want)
+		}
+	})
+}

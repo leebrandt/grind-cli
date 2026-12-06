@@ -28,6 +28,13 @@ type fakeGit struct {
 	remoteURL    string
 	pushAll      int
 	pushErr      error
+	// statusShort is what StatusShort returns for any worktree. Every save
+	// invocation inspects exactly one worktree, so one value drives it.
+	statusShort string
+	// sequence records the order of state commits and worktree commits, so
+	// tests can assert that the session commit lands before the worktree
+	// commit (AC-011).
+	sequence []string
 	// lastCommitDates maps branch name → last commit time. A branch with
 	// no entry (or a nil map) has no commits, like a project branch that
 	// was never pushed to.
@@ -87,6 +94,7 @@ func (f *fakeGit) AddWorktree(repoPath, worktreePath, branch string) error {
 
 func (f *fakeGit) Commit(worktreePath, message string, paths ...string) error {
 	f.commits = append(f.commits, fakeCommit{worktree: worktreePath, message: message, paths: paths})
+	f.sequence = append(f.sequence, "commit:"+message)
 	return nil
 }
 
@@ -106,8 +114,13 @@ func (f *fakeGit) HasChanges(worktreePath string) (bool, error) {
 	return f.hasChanges, nil
 }
 
+func (f *fakeGit) StatusShort(worktreePath string) (string, error) {
+	return f.statusShort, nil
+}
+
 func (f *fakeGit) CommitAll(worktreePath, message string) error {
 	f.commitAll = append(f.commitAll, fakeCommit{worktree: worktreePath, message: message})
+	f.sequence = append(f.sequence, "commitAll:"+message)
 	return nil
 }
 
@@ -474,8 +487,8 @@ func TestVersionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "0.99.1\n" {
-		t.Errorf("output = %q, want %q", out, "0.99.1\n")
+	if out != "0.99.2\n" {
+		t.Errorf("output = %q, want %q", out, "0.99.2\n")
 	}
 }
 
@@ -1265,17 +1278,23 @@ func TestSaveCommandCommitsDirtyWorktree(t *testing.T) {
 	fake, cleanup := runInWorkspace(t)
 	defer cleanup()
 	createProject(t, fake, "my-blog")
-	fake.hasChanges = true
+	// No session and no -m: the worktree's status text is the message.
+	fake.statusShort = " M chapter-3.md\n?? notes.md"
 
-	if _, err := execute(t, fake, "save", "my-blog"); err != nil {
+	out, err := execute(t, fake, "save", "my-blog")
+	if err != nil {
 		t.Fatalf("save my-blog: %v", err)
 	}
 
 	if len(fake.commitAll) != 1 {
 		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
 	}
-	if fake.commitAll[0].message != "Save on my-blog" {
-		t.Errorf("CommitAll message = %q", fake.commitAll[0].message)
+	if fake.commitAll[0].message != fake.statusShort {
+		t.Errorf("CommitAll message = %q, want the status text %q",
+			fake.commitAll[0].message, fake.statusShort)
+	}
+	if !strings.Contains(out, "Commit message:\n"+fake.statusShort) {
+		t.Errorf("output = %q, want the status message echoed", out)
 	}
 }
 
@@ -1298,7 +1317,8 @@ func TestSaveCommandNeverPushes(t *testing.T) {
 func TestSaveCommandNoArgsDirtyMain(t *testing.T) {
 	fake, cleanup := runInWorkspace(t)
 	defer cleanup()
-	fake.hasChanges = true
+	// No -m: the dirty .main's status text is the commit message.
+	fake.statusShort = " M journal/2026-12-05.md"
 
 	out, err := execute(t, fake, "save")
 	if err != nil {
@@ -1310,8 +1330,12 @@ func TestSaveCommandNoArgsDirtyMain(t *testing.T) {
 	if len(fake.commitAll) != 1 {
 		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
 	}
-	if fake.commitAll[0].message != "Save workspace" {
-		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, "Save workspace")
+	if fake.commitAll[0].message != fake.statusShort {
+		t.Errorf("CommitAll message = %q, want the status text %q",
+			fake.commitAll[0].message, fake.statusShort)
+	}
+	if !strings.Contains(out, "Commit message:\n"+fake.statusShort) {
+		t.Errorf("output = %q, want the status message echoed", out)
 	}
 }
 
@@ -1348,6 +1372,350 @@ func TestSaveCommandNoArgsNotInWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Not in a grind workspace.") {
 		t.Errorf("error = %q", err.Error())
+	}
+}
+
+func TestSaveCommandProjectMessageFlag(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	// The worktree is dirty, but -m must win over the status text.
+	fake.statusShort = " M chapter-3.md"
+
+	out, err := execute(t, fake, "save", "my-blog", "-m", "Add chapter 3")
+	if err != nil {
+		t.Fatalf("save my-blog -m: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != "Add chapter 3" {
+		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, "Add chapter 3")
+	}
+	if !strings.Contains(out, "Commit message:\nAdd chapter 3") {
+		t.Errorf("output = %q, want the message echoed", out)
+	}
+}
+
+func TestSaveCommandProjectStatusMessage(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	status := " M chapter-3.md\n?? notes.md"
+	fake.statusShort = status
+
+	out, err := execute(t, fake, "save", "my-blog")
+	if err != nil {
+		t.Fatalf("save my-blog: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != status {
+		t.Errorf("CommitAll message = %q, want the status text %q", fake.commitAll[0].message, status)
+	}
+	if !strings.Contains(out, "Commit message:\n"+status) {
+		t.Errorf("output = %q, want the status text echoed", out)
+	}
+}
+
+func TestSaveCommandBlankMessageFallsBackToStatus(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	fake.statusShort = " M chapter-3.md"
+
+	out, err := execute(t, fake, "save", "my-blog", "-m", "   ")
+	if err != nil {
+		t.Fatalf("save my-blog -m '   ': %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	// A whitespace-only message is indistinguishable from no message.
+	if fake.commitAll[0].message != fake.statusShort {
+		t.Errorf("CommitAll message = %q, want the status text %q",
+			fake.commitAll[0].message, fake.statusShort)
+	}
+	if !strings.Contains(out, "Commit message:\n"+fake.statusShort) {
+		t.Errorf("output = %q, want the status text echoed", out)
+	}
+}
+
+func TestSaveCommandRepeatedMessageFlagLastWins(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	fake.statusShort = " M chapter-3.md"
+
+	if _, err := execute(t, fake, "save", "my-blog", "-m", "first", "-m", "second"); err != nil {
+		t.Fatalf("save my-blog -m first -m second: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	// pflag overwrites a string flag on each occurrence; the last value wins.
+	if fake.commitAll[0].message != "second" {
+		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, "second")
+	}
+}
+
+func TestSaveCommandWorkspaceMessageFlag(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	fake.statusShort = " M journal/2026-12-05.md"
+
+	out, err := execute(t, fake, "save", "-m", "Journal edits")
+	if err != nil {
+		t.Fatalf("save -m: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != "Journal edits" {
+		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, "Journal edits")
+	}
+	cwd, _ := os.Getwd()
+	if want := filepath.Join(cwd, ".main"); fake.commitAll[0].worktree != want {
+		t.Errorf("CommitAll worktree = %q, want .main %q", fake.commitAll[0].worktree, want)
+	}
+	if !strings.Contains(out, "Saved workspace changes.") {
+		t.Errorf("output = %q, want the saved line", out)
+	}
+	if !strings.Contains(out, "Commit message:\nJournal edits") {
+		t.Errorf("output = %q, want the message echoed", out)
+	}
+}
+
+func TestSaveCommandWorkspaceStatusMessage(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	status := " M journal/2026-12-05.md"
+	fake.statusShort = status
+
+	out, err := execute(t, fake, "save")
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != status {
+		t.Errorf("CommitAll message = %q, want the status text %q", fake.commitAll[0].message, status)
+	}
+	if !strings.Contains(out, "Commit message:\n"+status) {
+		t.Errorf("output = %q, want the status text echoed", out)
+	}
+}
+
+func TestSaveCommandCleanProjectNoSession(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	// The clean-worktree signal is empty status output.
+	fake.statusShort = ""
+
+	out, err := execute(t, fake, "save", "my-blog", "-m", "unused")
+	if err != nil {
+		t.Fatalf("save my-blog: %v", err)
+	}
+	if len(fake.commitAll) != 0 {
+		t.Errorf("CommitAll calls = %d, want 0", len(fake.commitAll))
+	}
+	if !strings.Contains(out, "No active session on 'my-blog'.") {
+		t.Errorf("output = %q, want the no-session line", out)
+	}
+	if !strings.Contains(out, "Nothing to commit on 'my-blog'.") {
+		t.Errorf("output = %q, want the no-op line", out)
+	}
+	// A no-op must not print a commit-message block.
+	if strings.Contains(out, "Commit message:") {
+		t.Errorf("output = %q, must not echo a message when nothing committed", out)
+	}
+}
+
+func TestSaveCommandCleanProjectActiveSession(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	t.Setenv("EDITOR", "true")
+	if _, err := execute(t, fake, "work", "my-blog"); err != nil {
+		t.Fatal(err)
+	}
+	fake.statusShort = ""
+
+	out, err := execute(t, fake, "save", "my-blog", "-m", "unused")
+	if err != nil {
+		t.Fatalf("save my-blog: %v", err)
+	}
+	// The session still ends and its state commit still happens...
+	if !strings.Contains(out, "Stopped work session on 'my-blog'") {
+		t.Errorf("output = %q, want the session block", out)
+	}
+	last := fake.commits[len(fake.commits)-1]
+	if last.message != "Save session on my-blog" {
+		t.Errorf("last state commit = %q, want %q", last.message, "Save session on my-blog")
+	}
+	// ...but a clean worktree commits nothing.
+	if len(fake.commitAll) != 0 {
+		t.Errorf("CommitAll calls = %d, want 0", len(fake.commitAll))
+	}
+	if !strings.Contains(out, "Nothing to commit on 'my-blog'.") {
+		t.Errorf("output = %q, want the no-op line", out)
+	}
+}
+
+func TestSaveCommandCleanWorkspace(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	fake.statusShort = ""
+
+	out, err := execute(t, fake, "save")
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if !strings.Contains(out, "Nothing to save.") {
+		t.Errorf("output = %q", out)
+	}
+	if len(fake.commitAll) != 0 {
+		t.Errorf("CommitAll calls = %d, want 0", len(fake.commitAll))
+	}
+	if strings.Contains(out, "Commit message:") {
+		t.Errorf("output = %q, must not echo a message when nothing committed", out)
+	}
+}
+
+func TestSaveCommandBackfillWithMessage(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	fake.statusShort = " M chapter-3.md"
+
+	out, err := execute(t, fake, "save", "my-blog", "-t", "8h", "-m", "Backfilled writing")
+	if err != nil {
+		t.Fatalf("save my-blog -t 8h -m: %v", err)
+	}
+	if !strings.Contains(out, "Backfilled 8h on 'my-blog'") {
+		t.Errorf("output = %q, want the backfill block", out)
+	}
+	// The state commit keeps its own message; -m never reaches it.
+	last := fake.commits[len(fake.commits)-1]
+	if last.message != "Save session on my-blog" {
+		t.Errorf("state commit = %q, want %q", last.message, "Save session on my-blog")
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != "Backfilled writing" {
+		t.Errorf("CommitAll message = %q", fake.commitAll[0].message)
+	}
+}
+
+func TestSaveCommandStateCommitBeforeWorktreeCommit(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	t.Setenv("EDITOR", "true")
+	if _, err := execute(t, fake, "work", "my-blog"); err != nil {
+		t.Fatal(err)
+	}
+	fake.statusShort = " M chapter-3.md"
+
+	if _, err := execute(t, fake, "save", "my-blog", "-m", "Add chapter 3"); err != nil {
+		t.Fatalf("save my-blog: %v", err)
+	}
+
+	// The session is saved to .projects.json first, then the worktree is
+	// committed — a failed worktree commit must still leave the session
+	// recorded.
+	var stateIdx, worktreeIdx = -1, -1
+	for i, entry := range fake.sequence {
+		switch entry {
+		case "commit:Save session on my-blog":
+			stateIdx = i
+		case "commitAll:Add chapter 3":
+			worktreeIdx = i
+		}
+	}
+	if stateIdx == -1 || worktreeIdx == -1 {
+		t.Fatalf("sequence = %v, want both the state and worktree commits", fake.sequence)
+	}
+	if stateIdx > worktreeIdx {
+		t.Errorf("state commit at %d came after worktree commit at %d", stateIdx, worktreeIdx)
+	}
+}
+
+func TestSaveCommandHelpListsMessageFlag(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+
+	out, err := execute(t, fake, "save", "--help")
+	if err != nil {
+		t.Fatalf("save --help: %v", err)
+	}
+	if !strings.Contains(out, "-m, --message") {
+		t.Errorf("help output = %q, want -m, --message", out)
+	}
+}
+
+func TestSaveCommandMultiLineMessage(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	fake.statusShort = " M chapter-3.md"
+
+	message := "Add chapter 3\nFix the ending"
+	out, err := execute(t, fake, "save", "my-blog", "-m", message)
+	if err != nil {
+		t.Fatalf("save my-blog -m multiline: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != message {
+		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, message)
+	}
+	// A multi-line message continues unindented on the following lines.
+	if !strings.Contains(out, "Commit message:\n"+message) {
+		t.Errorf("output = %q, want the multi-line message echoed", out)
+	}
+}
+
+func TestSaveCommandStatusPreservesLeadingSpace(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+	// The leading space is the two-column status code; trimming it would
+	// silently corrupt the commit message.
+	fake.statusShort = " M file.md"
+
+	if _, err := execute(t, fake, "save", "my-blog"); err != nil {
+		t.Fatalf("save my-blog: %v", err)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	got := fake.commitAll[0].message
+	if !strings.HasPrefix(got, " M") {
+		t.Errorf("CommitAll message = %q, want it to begin with %q", got, " M")
+	}
+	if strings.HasSuffix(got, "\n") {
+		t.Errorf("CommitAll message = %q, must have no trailing newline", got)
+	}
+}
+
+func TestSaveCommandMessageFlagRequiresValue(t *testing.T) {
+	fake, cleanup := runInWorkspace(t)
+	defer cleanup()
+	createProject(t, fake, "my-blog")
+
+	_, err := execute(t, fake, "save", "my-blog", "-m")
+	if err == nil {
+		t.Fatal("save -m with no value: expected an error")
+	}
+	// A missing flag value is the user's mistake: exit 1, not cobra's 99.
+	if code := grinderr.ExitCode(err); code != 1 {
+		t.Errorf("exit code = %d, want 1 (error: %v)", code, err)
 	}
 }
 

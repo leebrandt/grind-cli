@@ -122,6 +122,11 @@ There are two long-lived branches, and confusing them is expensive:
   required.
 - `grind save <project> -t 8h` backfills: active session → end at
   `start + 8h`; no session → create `[now-8h, now]`. Both cases work.
+- `grind save <project> -m "…"` and `grind save -m "…"` name the commit. A
+  missing or blank `-m` falls back to the committed worktree's
+  `git status --short` output (leading spaces preserved), so the log says
+  what changed instead of just that a save happened. The `.projects.json`
+  session commit keeps `Save session on <name>`; `-m` never reaches it.
 - `grind save` with no arguments commits every unsaved change in `.main`
   (idea edits, journal entries, hand-edited configs). This is the missing
   commit verb: `edit idea` leaves files dirty by design, and nothing else
@@ -368,6 +373,7 @@ and what's next.
 | 11 | Migrate (v1 workspace conversion) | ✅ done |
 | 12 | Interactive new project | ✅ done |
 | 13 | Hours-worked report (`hwd`) | ✅ done |
+| 14 | Save with custom commit message (`save -m`) | ✅ done |
 
 ## Build & test
 

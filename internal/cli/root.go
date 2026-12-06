@@ -22,7 +22,7 @@ import (
 
 // version is the grind release version. Bump the patch number at the end of
 // each slice so `grind -v` tells you which build you are testing.
-const version = "0.99.1"
+const version = "0.99.2"
 
 // NewRootCmd builds the complete grind command tree. The git implementation
 // is injected so tests can substitute a fake.
@@ -81,7 +81,7 @@ func NewRootCmdWithClock(g git.Git, clk clock.Clock) *cobra.Command {
 	root.AddCommand(newPruneCmd(ideasSvc))
 	root.AddCommand(newShowCmd(projectsSvc))
 	root.AddCommand(newWorkCmd(projectsSvc))
-	root.AddCommand(newSaveCmd(projectsSvc, g))
+	root.AddCommand(newSaveCmd(projectsSvc))
 	root.AddCommand(newPushCmd(syncSvc))
 	root.AddCommand(newPullCmd(syncSvc))
 	root.AddCommand(newFinishCmd(tasksSvc))

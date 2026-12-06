@@ -56,6 +56,9 @@ func (f *fakeGit) HasChanges(worktreePath string) (bool, error) {
 	return f.hasChanges[worktreePath], nil
 }
 
+// StatusShort satisfies git.Git; these tests never inspect saved messages.
+func (f *fakeGit) StatusShort(worktreePath string) (string, error) { return "", nil }
+
 func (f *fakeGit) CommitAll(worktreePath, message string) error { return nil }
 
 func (f *fakeGit) RemoteURL(repoPath string) (string, error) {

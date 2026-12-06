@@ -210,29 +210,59 @@ func (s *Service) EndSession(ws *workspace.Workspace, name string, backfill floa
 	return session, nil
 }
 
-// Save commits the project worktree (if dirty). session is the session
-// EndSession just ended (nil when there was none); it decides the worktree
-// commit message. Called by the CLI after EndSession.
+// Save commits the project worktree if it has changes. message is the user's
+// -m value, possibly blank; when blank the worktree's `git status --short`
+// output becomes the commit message. It returns whether a commit happened and
+// the message used, so the caller can echo exactly what landed in the log.
 //
 // Save is deliberately LOCAL: it commits the work but never pushes. Remote
 // sync is `grind push`'s job, so saving stays fast and works offline.
-func (s *Service) Save(ws *workspace.Workspace, name string, session *config.Session) error {
+func (s *Service) Save(ws *workspace.Workspace, name, message string) (committed bool, used string, err error) {
 	// The project worktree holds the actual work product. If it is dirty,
 	// commit everything — the documented CommitAll exception, because a
 	// project branch contains only work by construction.
 	worktreePath := ws.ProjectWorktreePath(name)
-	hasChanges, err := s.Git.HasChanges(worktreePath)
+	return s.commitWorktree(worktreePath, message)
+}
+
+// SaveWorkspace commits every change in .main — the explicit save-everything
+// verb. It shares Save's message rule: -m when non-blank, otherwise the
+// worktree's status text. CommitAll's `git add -A` is the documented
+// exception here because the user asked to commit everything.
+func (s *Service) SaveWorkspace(ws *workspace.Workspace, message string) (committed bool, used string, err error) {
+	return s.commitWorktree(ws.MainWorktree, message)
+}
+
+// commitWorktree is the shared shape of Save and SaveWorkspace: one status
+// call decides both whether the worktree is dirty and, when the user gave no
+// message, what the commit message is. Capturing the status here means nothing
+// runs between the snapshot and CommitAll's `git add -A`, so the message
+// reflects the working tree the user sees.
+func (s *Service) commitWorktree(worktreePath, message string) (bool, string, error) {
+	status, err := s.Git.StatusShort(worktreePath)
 	if err != nil {
-		return err
+		return false, "", err
 	}
-	if hasChanges {
-		msg := "Save on " + name
-		if session != nil {
-			msg = fmt.Sprintf("Work session on %s (%sh)", name, FormatHours(session.Rounded))
-		}
-		if err := s.Git.CommitAll(worktreePath, msg); err != nil {
-			return err
-		}
+	if status == "" {
+		// A clean worktree is a no-op, not an error: there is nothing to
+		// describe, so there is no message either.
+		return false, "", nil
 	}
-	return nil
+
+	used := resolveSaveMessage(message, status)
+	if err := s.Git.CommitAll(worktreePath, used); err != nil {
+		return false, "", err
+	}
+	return true, used, nil
+}
+
+// resolveSaveMessage applies the commit-message rule shared by both save
+// forms: a non-blank user message wins verbatim; otherwise the status text is
+// used. The check is TrimSpace only — a non-blank message keeps its
+// surrounding whitespace and internal newlines exactly as the user wrote them.
+func resolveSaveMessage(userMessage, status string) string {
+	if strings.TrimSpace(userMessage) != "" {
+		return userMessage
+	}
+	return status
 }

@@ -400,21 +400,34 @@ func TestRequire(t *testing.T) {
 	}
 }
 
-func TestSaveCommitsDirtyWorktree(t *testing.T) {
+func TestSaveUsesUserMessage(t *testing.T) {
 	ws := newTestWorkspace(t)
 	addProject(t, ws, "my-blog")
 	fake := newFakeGit()
-	fake.hasChanges = true
+	// The worktree is dirty, but a non-blank -m must win over the status
+	// text rather than being merged with it.
+	fake.statusShort = " M chapter-3.md"
 	svc := NewService(fake)
 
-	if err := svc.Save(ws, "my-blog", nil); err != nil {
+	committed, used, err := svc.Save(ws, "my-blog", "Add chapter 3")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !committed {
+		t.Error("committed = false, want true for a dirty worktree")
+	}
+	if used != "Add chapter 3" {
+		t.Errorf("used = %q, want %q", used, "Add chapter 3")
 	}
 	if len(fake.commitAll) != 1 {
 		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
 	}
-	if fake.commitAll[0].message != "Save on my-blog" {
+	if fake.commitAll[0].message != "Add chapter 3" {
 		t.Errorf("CommitAll message = %q", fake.commitAll[0].message)
+	}
+	// The commit must land on the project worktree, never .main.
+	if want := ws.ProjectWorktreePath("my-blog"); fake.commitAll[0].worktree != want {
+		t.Errorf("CommitAll worktree = %q, want %q", fake.commitAll[0].worktree, want)
 	}
 	// Save is local-only: it must never push.
 	if fake.pushAll != 0 {
@@ -422,20 +435,150 @@ func TestSaveCommitsDirtyWorktree(t *testing.T) {
 	}
 }
 
-func TestSaveSkipsCleanWorktree(t *testing.T) {
+func TestSaveBlankMessageUsesStatusVerbatim(t *testing.T) {
 	ws := newTestWorkspace(t)
 	addProject(t, ws, "my-blog")
 	fake := newFakeGit()
+	// A leading space is the two-column status code, so this also guards
+	// the "no trimming" rule at the service layer.
+	fake.statusShort = " M chapter-3.md\n?? notes.md"
 	svc := NewService(fake)
 
-	if err := svc.Save(ws, "my-blog", nil); err != nil {
+	committed, used, err := svc.Save(ws, "my-blog", "   ")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !committed {
+		t.Error("committed = false, want true for a dirty worktree")
+	}
+	if used != fake.statusShort {
+		t.Errorf("used = %q, want the status text %q", used, fake.statusShort)
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != fake.statusShort {
+		t.Errorf("CommitAll message = %q, want %q", fake.commitAll[0].message, fake.statusShort)
+	}
+}
+
+func TestSaveCleanWorktreeCommitsNothing(t *testing.T) {
+	ws := newTestWorkspace(t)
+	addProject(t, ws, "my-blog")
+	fake := newFakeGit()
+	// Empty status is the clean-worktree signal.
+	fake.statusShort = ""
+	svc := NewService(fake)
+
+	committed, used, err := svc.Save(ws, "my-blog", "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed {
+		t.Error("committed = true, want false for a clean worktree")
+	}
+	if used != "" {
+		t.Errorf("used = %q, want empty when nothing was committed", used)
 	}
 	if len(fake.commitAll) != 0 {
 		t.Errorf("CommitAll calls = %d, want 0", len(fake.commitAll))
 	}
 	if fake.pushAll != 0 {
 		t.Errorf("PushAll calls = %d, want 0", fake.pushAll)
+	}
+}
+
+func TestSaveWorkspaceUsesUserMessage(t *testing.T) {
+	ws := newTestWorkspace(t)
+	fake := newFakeGit()
+	fake.statusShort = " M journal/2026-12-05.md"
+	svc := NewService(fake)
+
+	committed, used, err := svc.SaveWorkspace(ws, "Journal edits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !committed {
+		t.Error("committed = false, want true for a dirty .main")
+	}
+	if used != "Journal edits" {
+		t.Errorf("used = %q, want %q", used, "Journal edits")
+	}
+	if len(fake.commitAll) != 1 {
+		t.Fatalf("CommitAll calls = %d, want 1", len(fake.commitAll))
+	}
+	if fake.commitAll[0].message != "Journal edits" {
+		t.Errorf("CommitAll message = %q", fake.commitAll[0].message)
+	}
+	if fake.commitAll[0].worktree != ws.MainWorktree {
+		t.Errorf("CommitAll worktree = %q, want .main %q", fake.commitAll[0].worktree, ws.MainWorktree)
+	}
+}
+
+func TestSaveWorkspaceBlankMessageUsesStatusVerbatim(t *testing.T) {
+	ws := newTestWorkspace(t)
+	fake := newFakeGit()
+	fake.statusShort = " M journal/2026-12-05.md\n?? notes.md"
+	svc := NewService(fake)
+
+	committed, used, err := svc.SaveWorkspace(ws, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !committed {
+		t.Error("committed = false, want true for a dirty .main")
+	}
+	if used != fake.statusShort {
+		t.Errorf("used = %q, want the status text %q", used, fake.statusShort)
+	}
+	if len(fake.commitAll) != 1 || fake.commitAll[0].message != fake.statusShort {
+		t.Errorf("CommitAll = %+v, want one commit with the status text", fake.commitAll)
+	}
+}
+
+func TestSaveWorkspaceCleanCommitsNothing(t *testing.T) {
+	ws := newTestWorkspace(t)
+	fake := newFakeGit()
+	fake.statusShort = ""
+	svc := NewService(fake)
+
+	committed, used, err := svc.SaveWorkspace(ws, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed || used != "" {
+		t.Errorf("committed, used = %v, %q; want false, empty for a clean .main", committed, used)
+	}
+	if len(fake.commitAll) != 0 {
+		t.Errorf("CommitAll calls = %d, want 0", len(fake.commitAll))
+	}
+}
+
+func TestResolveSaveMessage(t *testing.T) {
+	tests := []struct {
+		name        string
+		userMessage string
+		status      string
+		want        string
+	}{
+		{"absent message falls back to status", "", " M file.md", " M file.md"},
+		{"blank message falls back to status", "   ", " M file.md", " M file.md"},
+		{"tab-only message falls back to status", "\t\n", "?? new.md", "?? new.md"},
+		{"single-line message wins verbatim", "Add chapter 3", " M file.md", "Add chapter 3"},
+		{
+			"multi-line message is preserved byte for byte",
+			"Add chapter 3\n\nFix the ending",
+			" M file.md",
+			"Add chapter 3\n\nFix the ending",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveSaveMessage(tt.userMessage, tt.status); got != tt.want {
+				t.Errorf("resolveSaveMessage(%q, %q) = %q, want %q",
+					tt.userMessage, tt.status, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -451,7 +594,7 @@ func TestSaveUsesConfiguredDefaultBranch(t *testing.T) {
 	fake.remoteURL = "git@example.com:repo.git"
 	svc := NewService(fake)
 
-	if err := svc.Save(ws, "my-blog", nil); err != nil {
+	if _, _, err := svc.Save(ws, "my-blog", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Save never pushes, regardless of the configured default branch.
@@ -470,7 +613,7 @@ func TestSaveNeverPushes(t *testing.T) {
 	fake.pushErr = grinderr.NewSystem("git exploded")
 	svc := NewService(fake)
 
-	if err := svc.Save(ws, "my-blog", nil); err != nil {
+	if _, _, err := svc.Save(ws, "my-blog", ""); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
 	if fake.pushAll != 0 {

@@ -37,6 +37,9 @@ func (f *fakeGit) CreateBranch(repoPath, branch string) error { return nil }
 
 func (f *fakeGit) HasChanges(worktreePath string) (bool, error) { return false, nil }
 
+// StatusShort satisfies git.Git; these tests never inspect saved messages.
+func (f *fakeGit) StatusShort(worktreePath string) (string, error) { return "", nil }
+
 func (f *fakeGit) CommitAll(worktreePath, message string) error { return nil }
 
 func (f *fakeGit) RemoteURL(repoPath string) (string, error) { return "", nil }

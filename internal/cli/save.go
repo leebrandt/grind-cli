@@ -3,32 +3,44 @@ package cli
 import (
 	"fmt"
 
-	"github.com/leebrandt/grind/internal/git"
+	"github.com/leebrandt/grind/internal/grinderr"
 	"github.com/leebrandt/grind/internal/projects"
 	"github.com/leebrandt/grind/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
-// newSaveCmd builds `grind save [project] [-t|--time <duration>]`.
+// newSaveCmd builds `grind save [project] [-m|--message <message>] [-t|--time <duration>]`.
 //
 // With no arguments it commits the main worktree — the missing commit verb
 // for .main, where `edit idea` and `edit journal` leave files dirty by
 // design. With a project name it keeps the slice-3 meaning: end the
 // project's active session (or backfill one) and commit both worktrees.
 // Saving is local-only — pushing is `grind push`'s job.
-func newSaveCmd(svc *projects.Service, g git.Git) *cobra.Command {
+func newSaveCmd(svc *projects.Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "save [project]",
 		Short: "Commit workspace changes, or end a work session and save",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `Commit the main worktree's changes, or end a project's work session and
+save its work product.
+
+-m/--message sets the commit message. With no -m, or a blank one, the
+message is the committed worktree's "git status --short" output, so the
+log says what changed instead of only that a save happened.
+
+Saving is local: grind save never pushes. Run grind push to sync.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ws, err := workspace.Require(".")
 			if err != nil {
 				return err
 			}
 
+			// Read -m once: both save forms share the same value, and pflag
+			// has already applied last-wins for a repeated flag.
+			message, _ := cmd.Flags().GetString("message")
+
 			if len(args) == 0 {
-				return saveMain(cmd, g, ws)
+				return saveMain(cmd, svc, ws, message)
 			}
 
 			name := args[0]
@@ -81,10 +93,28 @@ func newSaveCmd(svc *projects.Service, g git.Git) *cobra.Command {
 					projects.FormatHours(session.Duration), projects.FormatHours(session.Rounded))
 			}
 
-			return svc.Save(ws, name, session)
+			// Echo exactly what was committed, so the user never has to run
+			// git log to find out what message the save used.
+			committed, used, err := svc.Save(ws, name, message)
+			if err != nil {
+				return err
+			}
+			if committed {
+				fmt.Fprintf(out, "Commit message:\n%s\n", used)
+			} else {
+				fmt.Fprintf(out, "Nothing to commit on '%s'.\n", name)
+			}
+			return nil
 		},
 	}
+	cmd.Flags().StringP("message", "m", "", "commit message (defaults to the worktree's git status)")
 	cmd.Flags().StringP("time", "t", "", "backfill duration (e.g. 5, 5h, 1h30m, 90m)")
+	// A missing or malformed flag value is the user's mistake: exit 1, not
+	// cobra's untyped default of 99. Deliberately scoped to save so other
+	// commands keep their existing flag-error behavior.
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return grinderr.NewUser(err.Error())
+	})
 	return cmd
 }
 
@@ -92,19 +122,18 @@ func newSaveCmd(svc *projects.Service, g git.Git) *cobra.Command {
 // save-everything verb, so CommitAll's `git add -A` is the documented
 // exception to the "stage only specific files" rule — the user asked to
 // commit everything.
-func saveMain(cmd *cobra.Command, g git.Git, ws *workspace.Workspace) error {
-	hasChanges, err := g.HasChanges(ws.MainWorktree)
+func saveMain(cmd *cobra.Command, svc *projects.Service, ws *workspace.Workspace, message string) error {
+	committed, used, err := svc.SaveWorkspace(ws, message)
 	if err != nil {
 		return err
 	}
-	if !hasChanges {
+	out := cmd.OutOrStdout()
+	if !committed {
 		// A no-op is not an error: the workspace is already clean.
-		fmt.Fprintln(cmd.OutOrStdout(), "Nothing to save.")
+		fmt.Fprintln(out, "Nothing to save.")
 		return nil
 	}
-	if err := g.CommitAll(ws.MainWorktree, "Save workspace"); err != nil {
-		return err
-	}
-	fmt.Fprintln(cmd.OutOrStdout(), "Saved workspace changes.")
+	fmt.Fprintln(out, "Saved workspace changes.")
+	fmt.Fprintf(out, "Commit message:\n%s\n", used)
 	return nil
 }

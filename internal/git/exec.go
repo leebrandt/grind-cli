@@ -144,6 +144,35 @@ func (g *execGit) HasChanges(worktreePath string) (bool, error) {
 	return strings.TrimSpace(out) != "", nil
 }
 
+// StatusShort returns the worktree's short status, with only the trailing
+// newlines removed.
+//
+// It deliberately does NOT go through output(): that helper TrimSpaces its
+// result, which would eat the leading space of a " M file" status line and
+// turn it into "M file". A status code is a fixed-width two-column field, so
+// only trailing newlines are removed; all other whitespace is significant.
+//
+// The command is `git status --porcelain --untracked-files=normal`:
+//
+//   - `--porcelain` is the machine-readable form of `--short` — same two-column
+//     lines — but git guarantees it ignores user config. Plain `--short` honours
+//     `color.status` (escape codes in the message) and `status.branch` (a
+//     leading "## main" header, which would violate "the message is the status
+//     lines only").
+//   - `--untracked-files=normal` forces untracked files to appear even when the
+//     user set `status.showUntrackedFiles=no`, because an untracked file is a
+//     real, committable change and must become part of the message.
+//
+// (`git status` has no `--no-color` flag; `--porcelain` already disables color,
+// so none is needed.)
+func (g *execGit) StatusShort(worktreePath string) (string, error) {
+	out, err := rawOutput(worktreePath, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(out, "\r\n"), nil
+}
+
 // CommitAll stages every change in the worktree and commits it. This is the
 // ONE documented exception to the "never git add -A" rule: the rule protects
 // the MAIN worktree, where config and state files live. A project worktree
@@ -494,6 +523,26 @@ func outputFull(dir string, args ...string) (string, string, error) {
 		return "", strings.TrimSpace(stderr.String()), grinderr.WrapSystem(err, "git %s: %s", strings.Join(args, " "), msg)
 	}
 	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), nil
+}
+
+// rawOutput executes git in dir and returns its stdout UNTRIMMED. Every other
+// helper in this file trims, which is exactly right for parsing output but
+// wrong for a status line whose leading space is part of its meaning.
+// rawOutput exists solely to preserve that significant whitespace, so callers
+// must do their own trailing-newline handling.
+func rawOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", withDir(dir, args)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", grinderr.WrapSystem(err, "git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
 }
 
 // withDir prefixes args with -C dir when dir is non-empty, so the command

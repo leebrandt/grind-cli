@@ -349,10 +349,16 @@ worktree and `.main/`. With a project name but no active session and no `-t`,
 it reports that there was nothing to stop and still commits a dirty project
 worktree.
 
+`-m` names the commit. Without `-m`, or with a blank one, the message is the
+committed worktree's `git status --short` output — so the log records what
+changed, not just that a save happened. The `.projects.json` session commit
+keeps `Save session on <name>`; `-m` applies only to the worktree commit.
+
 `save` is local only. It never pushes; that is `grind push`'s job.
 
 | Option | Description |
 |---|---|
+| `-m, --message <message>` | Commit message. Defaults to the committed worktree's `git status --short` output when absent or blank. |
 | `-t, --time <duration>` | Backfill instead of using the wall clock. With an active session, the end becomes `start + duration`; with no active session, a session ending now is created. Accepts `5`, `5h`, `1.5h`, `90m`, and `1h30m`. |
 
 #### push

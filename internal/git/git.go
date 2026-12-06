@@ -40,9 +40,16 @@ type Git interface {
 	// errors when the branch already exists.
 	CreateBranch(repoPath, branch string) error
 	// HasChanges reports whether the worktree has any changes, including
-	// untracked files. `save` uses it to decide whether the project worktree
-	// needs a commit.
+	// untracked files. publish, pull, push and migrate use it to decide
+	// whether a worktree needs a commit or is safe to touch.
 	HasChanges(worktreePath string) (bool, error)
+	// StatusShort returns the worktree's short status (the machine-readable
+	// `--porcelain` form, so user config cannot inject colour or a branch
+	// header), with trailing newlines removed and every other byte kept.
+	// Save uses it as the default commit message, so leading whitespace on
+	// each line must survive: ` M file.md` is a two-column status code, not
+	// an indented line. Empty output means the worktree is clean.
+	StatusShort(worktreePath string) (string, error)
 	// CommitAll stages every change in the worktree and commits it. This is
 	// the ONE documented exception to the "never git add -A" rule: the rule
 	// protects the MAIN worktree, where config and state files live. A
