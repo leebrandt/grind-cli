@@ -228,7 +228,12 @@ Rules:
   dashboard) is the user's most-used command and must stay hidden from
   `--help` (Cobra `Hidden: true`). It's the secret handshake. `grind hwd`
   (the weekly hours-worked report, `-w N` for N weeks back) is the second
-  hidden command, read-only like `wwd`.
+  hidden command, read-only like `wwd`. `grind timesheet` is the read-only
+  day view of the same session data; it reuses `hwd`'s `-w` flag but its
+  week starts Monday because it renders a calendar, so the two reports'
+  week totals do not reconcile for the same `-w`. It counts billable hours
+  (`Session.Rounded`) like an invoice, and it omits a session that is still
+  running — that session has no rounded total until `grind save` ends it.
 - **Long output pages only on a terminal.** `grind read journal` runs its
   text through `$PAGER` (default `less`). When stdout is not a terminal —
   redirected to a file, piped to another program, captured by a test — the
@@ -374,6 +379,7 @@ and what's next.
 | 12 | Interactive new project | ✅ done |
 | 13 | Hours-worked report (`hwd`) | ✅ done |
 | 14 | Save with custom commit message (`save -m`) | ✅ done |
+| 15 | Timesheet (`grind timesheet`) | ✅ done |
 
 ## Build & test
 

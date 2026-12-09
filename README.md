@@ -442,6 +442,27 @@ prints the plain text. The pager comes from `$PAGER` and defaults to `less`.
 | `-r, --reverse` | Print newest first. |
 | `--no-pager` | Print to stdout even on a terminal. |
 
+#### timesheet
+
+**grind timesheet** `[<project>] [<options>]`
+
+Prints one week of recorded work as a calendar: seven day columns, Monday
+through Sunday, each showing the projects worked that day and the hours spent.
+Read-only; it never writes, commits, or touches a worktree.
+
+Hours are billable hours — the rounded figure an invoice charges for the same
+sessions — so a sheet total reconciles with an invoice subtotal. A session that
+is still running has no rounded total yet and is omitted until you `grind save`
+it.
+
+The week starts Monday (a calendar week), which is different from `hwd`'s
+Sunday-first reporting week, so `timesheet -w N` and `hwd -w N` do not cover
+the same seven days.
+
+| Option | Description |
+|---|---|
+| `-w, --weeks <N>` | Weeks back to report. `0` (default) is the current week; `N >= 1` is the complete week N weeks back. |
+
 #### config
 
 **grind config** `[<project>] [<key>] [<value>]`

@@ -487,8 +487,8 @@ func TestVersionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "0.99.2\n" {
-		t.Errorf("output = %q, want %q", out, "0.99.2\n")
+	if out != "0.99.3\n" {
+		t.Errorf("output = %q, want %q", out, "0.99.3\n")
 	}
 }
 

@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -40,7 +39,7 @@ func newHwdCmd(clk clock.Clock) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Parse the flag before resolving the workspace: a usage error is
 			// about how the command was typed, not about where it was typed.
-			weeksBack, err := parseWeeks(weeks)
+			weeksBack, err := parseWeeks(weeks, "hwd")
 			if err != nil {
 				return err
 			}
@@ -74,24 +73,6 @@ func noHwdArgs(cmd *cobra.Command, args []string) error {
 		return grinderr.NewUser("hwd takes no arguments")
 	}
 	return nil
-}
-
-// parseWeeks turns the -w/--weeks value into a count of weeks back. Any whole
-// number is accepted; the sign is ignored, because "weeks back" is already a
-// direction and -3 and 3 name the same week. Anything that is not a whole
-// number gets one error that shows how to pass a good one — the value is
-// echoed so the user can see which argument was wrong.
-func parseWeeks(raw string) (int, error) {
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return 0, grinderr.NewUser(fmt.Sprintf(
-			"Invalid value for -w/--weeks: %q. Pass a whole number of weeks to look back — for example: grind hwd -w 1",
-			raw))
-	}
-	if n < 0 {
-		n = -n
-	}
-	return n, nil
 }
 
 // renderReport writes the whole report. It is the one function that knows the

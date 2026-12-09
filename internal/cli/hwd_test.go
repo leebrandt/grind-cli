@@ -580,7 +580,7 @@ func TestParseWeeks(t *testing.T) {
 		{"+2", 2},
 	}
 	for _, tt := range ok {
-		got, err := parseWeeks(tt.raw)
+		got, err := parseWeeks(tt.raw, "hwd")
 		if err != nil {
 			t.Errorf("parseWeeks(%q) = error %v, want nil", tt.raw, err)
 			continue
@@ -591,7 +591,7 @@ func TestParseWeeks(t *testing.T) {
 	}
 
 	for _, raw := range []string{"2.5", "abc", "", " 1", "1h"} {
-		_, err := parseWeeks(raw)
+		_, err := parseWeeks(raw, "hwd")
 		if err == nil {
 			t.Errorf("parseWeeks(%q) = nil error, want a user error", raw)
 			continue
@@ -603,6 +603,12 @@ func TestParseWeeks(t *testing.T) {
 		if got := grinderr.ExitCode(err); got != 1 {
 			t.Errorf("parseWeeks(%q) exit code = %d, want 1", raw, got)
 		}
+	}
+
+	// The command name is echoed back, so each command gets its own example.
+	_, err := parseWeeks("abc", "timesheet")
+	if err == nil || err.Error() != `Invalid value for -w/--weeks: "abc". Pass a whole number of weeks to look back — for example: grind timesheet -w 1` {
+		t.Errorf("timesheet parseWeeks error = %v", err)
 	}
 }
 
