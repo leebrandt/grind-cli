@@ -41,31 +41,29 @@ and commented with *why* (not *what*). No clever one-liners.
 
 3. **The model holds seconds, never formatted strings.** `Build` returns
    `int64` seconds; the CLI formats with `projects.FormatHours`, the same
-   helper `hwd` uses. This is what makes `1.00h` (not `1.50h`) the answer when
-   `Duration` is 3600 and `Rounded` is 5400 (AC-013): the model never sees
-   `Rounded` at all. It is also why no total can disagree with the rows above
-   it — every total is summed from the same int64s.
+   helper `hwd` uses. This is what makes `1.50h` (not `1.00h`) the answer when
+   `Duration` is 3600 and `Rounded` is 5400 (AC-013): the model reads `Rounded`.
+   It is also why no total can disagree with the rows above it — every total is
+   summed from the same int64s.
 
-4. **`Duration`, not `Rounded` (REQ-013).** A timesheet records time worked.
-   Rounding to a billing bucket is `hwd`'s and `invoice`'s business; importing
-   it here would make short sittings lie.
+4. **`Rounded`, not `Duration` (REQ-013).** A timesheet bills. `Rounded` is
+   the frozen figure an invoice charges for the same session, so a sheet total
+   reconciles with an invoice subtotal for the week. Counting `Duration` would
+   make the two disagree, and a later `billing.roundTo` change would silently
+   rewrite a week already reported.
 
-5. **A running session is clamped to its week.** Elapsed is
-   `clamp(now, Start, weekEnd) - Start`, floored to whole seconds, never
-   negative. One formula covers both cases: in the current week the clamp is
-   `now`, so it is elapsed-so-far; in a past week the clamp is that week's end,
-   so a session someone forgot to `grind save` three weeks ago cannot print
-   500 hours in an old sheet. A special case per week shape would be two
-   formulas to keep in agreement.
+5. **A running session is excluded, not estimated.** A running session has no
+   `Rounded` — the value is written when the session ends — so it is not
+   billable time and has no place on a billing sheet. It appears once
+   `grind save` ends it. This removes the whole class of "elapsed-so-far" and
+   "clamp to week end" special cases: there is one rule, `End == nil` means
+   skip.
 
-6. **The `*` marker gets a reserved gutter, not an appended character.** If
-   `*` were appended only to running entries, that cell would be one rune
-   wider than its neighbours and every column to its right would shift — the
-   single defect that makes a calendar look broken. Every cell is therefore
-   `nameWidth + 1 + 6 + 1` runes: name padded left, a space, hours
-   right-aligned in six, and a one-rune gutter holding `*` or a space. Lines
-   are right-trimmed afterwards so the gutter never leaves trailing whitespace
-   (NFR-006).
+6. **No running marker, and therefore no gutter.** Because only ended sessions
+   appear, no entry is ever "in progress" and there is nothing to mark. Every
+   entry cell is exactly `nameWidth + 1 + 6` runes: name padded left, a space,
+   hours right-aligned in six. Lines are right-trimmed afterwards so the last
+   column leaves no trailing whitespace (NFR-006).
 
 7. **An empty day's `—` sits on the first entry row.** A row of its own would
    be a row that exists only when some day is empty, and the column would look
@@ -102,8 +100,10 @@ and commented with *why* (not *what*). No clever one-liners.
 ### `internal/timesheet/timesheet.go` — new file
 
 Package comment must say what the package is, that it is pure (instant passed
-in, no clock, no git, therefore no write path), and that it is Monday-first on
-purpose while `report` is Sunday-first.
+in, no clock, no git, therefore no write path), that it is Monday-first on
+purpose while `report` is Sunday-first, and that the hours are billable
+(`Session.Rounded`) so a running session — which has no `Rounded` until saved —
+never appears.
 
 ```go
 package timesheet
@@ -119,11 +119,10 @@ type Options struct {
 	Project   string // "" = every project
 }
 
-// Entry is one project's total for one local day.
+// Entry is one project's billable total for one local day.
 type Entry struct {
 	Project string
-	Seconds int64
-	Running bool // at least one running session contributed
+	Seconds int64 // Σ Session.Rounded; no running session contributes
 }
 
 // Day is one column of the calendar. Date is local midnight.
@@ -179,20 +178,18 @@ func Window(now time.Time, weeksBack int) (start, end time.Time, past bool) {
 3. `start, end, past := Window(now, opts.WeeksBack)`; build a `*Sheet` with
    those three fields and `Filter: opts.Project`.
 4. For each candidate project (the filtered one, or all of them from the map),
-   build a `[7]int64` of seconds and a `[7]bool` of running flags:
+   build a `[7]int64` of billable seconds and a `[7]bool` of "touched" flags:
+   - **skip the session if `sess.End == nil`.** A running session has no
+     `Rounded` yet, so it is not billable and does not appear (REQ-016).
    - skip the session unless `!sess.Start.Before(start) && sess.Start.Before(end)`.
      The end is EXCLUSIVE: a session starting at exactly next Monday midnight
      belongs to the newer week.
    - `i := dayIndex(sess.Start, start, now.Location())`.
-   - if `sess.End == nil`:
-     - `elapsed := clampTime(now, sess.Start, end).Sub(sess.Start)` in seconds;
-       if negative, 0.
-     - `seconds[i] += elapsed; running[i] = true`.
-   - else `seconds[i] += max(sess.Duration, 0)`.
-   - remember that the project had at least one in-window session. A project
-     with only fourths of a second of work still appears (REQ-018).
-5. For each project that qualified, and each day it touched, append
-   `Entry{Project, Seconds, Running}` to `sheet.Days[i].Entries`, then
+   - `seconds[i] += max(sess.Rounded, 0)`.
+   - mark day `i` touched, so a project with only a zero-second session still
+     appears (REQ-018).
+5. For each project that qualified, and each touched day, append
+   `Entry{Project, Seconds}` to `sheet.Days[i].Entries`, then
    `sheet.Days[i].Total += Seconds` and `sheet.Total += Seconds`.
 6. Set `sheet.Days[i].Date = start.AddDate(0, 0, i)` for all seven days, even
    empty ones.
@@ -202,16 +199,13 @@ func Window(now time.Time, weeksBack int) (start, end time.Time, past bool) {
    never renders a calendar in that case.
 9. Return.
 
-Two unexported helpers:
+One unexported helper:
 
 ```go
 // dayIndex returns which of the seven days t belongs to. It compares calendar
 // dates rather than dividing elapsed seconds, because a DST week is 167 or 169
 // hours long and the division puts late-Sunday sessions at 6.9.
 func dayIndex(t, weekStart time.Time, loc *time.Location) int
-
-// clampTime returns t bounded to [lo, hi].
-func clampTime(t, lo, hi time.Time) time.Time
 ```
 
 `dayIndex` implementation: convert `t` to `loc`, then loop
@@ -326,7 +320,7 @@ func renderTimesheet(out io.Writer, sheet *timesheet.Sheet) {
 		return
 	}
 
-	w := sheet.NameWidth + 1 + hoursWidth + 1
+	w := sheet.NameWidth + 1 + hoursWidth
 
 	fmt.Fprintln(out, dayCells(sheet, func(day timesheet.Day) string {
 		return padRight(day.Date.Format("Mon 01-02"), w)
@@ -360,7 +354,7 @@ func renderTimesheet(out io.Writer, sheet *timesheet.Sheet) {
 
 	fmt.Fprintln(out, ruleLine(w))
 	fmt.Fprintln(out, dayCells(sheet, func(day timesheet.Day) string {
-		return padLeft(projects.FormatHours(day.Total)+"h", w-1) + " "
+		return padLeft(projects.FormatHours(day.Total)+"h", w)
 	}))
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, weekTotalLine(sheet))
@@ -388,17 +382,11 @@ func ruleLine(w int) string {
 	return strings.Join(parts, "  ")
 }
 
-// entryCell is one project's line inside a day column: name left-aligned in the
-// shared width, hours right-aligned in hoursWidth, then the marker gutter. The
-// gutter is reserved on every cell so a running entry cannot widen its row and
-// shift the columns to its right.
+// entryCell is one project's line inside a day column: the name left-aligned in
+// the shared width, then the hours right-aligned in hoursWidth.
 func entryCell(e timesheet.Entry, nameWidth int) string {
-	marker := " "
-	if e.Running {
-		marker = "*"
-	}
 	return padRight(truncate(e.Project, nameWidth), nameWidth) +
-		" " + padLeft(projects.FormatHours(e.Seconds)+"h", hoursWidth) + marker
+		" " + padLeft(projects.FormatHours(e.Seconds)+"h", hoursWidth)
 }
 ```
 
@@ -420,23 +408,22 @@ func weekTotalLine(sheet *timesheet.Sheet) string
 
 Rendering rules, exactly:
 
-- **Column width** `w = sheet.NameWidth + 1 + hoursWidth + 1`.
+- **Column width** `w = sheet.NameWidth + 1 + hoursWidth`.
 - **Cells** are built as plain strings and joined with two spaces, then the
   whole line is `strings.TrimRight(line, " ")`. Never pad the final cell on the
   right hoping it will not matter; trim explicitly.
 - **Header cell**: `padRight(day.Date.Format("Mon 01-02"), w)` — e.g. `Mon 11-30`.
 - **Rule cell**: `strings.Repeat("-", w)`.
-- **Entry cell**: `padRight(truncate(e.Project, sheet.NameWidth), sheet.NameWidth) + " " + padLeft(projects.FormatHours(e.Seconds)+"h", hoursWidth) + marker`,
-  where `marker` is `"*"` when `e.Running`, else `" "`.
+- **Entry cell**: `padRight(truncate(e.Project, sheet.NameWidth), sheet.NameWidth) + " " + padLeft(projects.FormatHours(e.Seconds)+"h", hoursWidth)`.
   The `truncate` call is what implements the 11-runes-plus-`…` cap when
   `NameWidth` is at `maxNameWidth` (AC-012).
 - **Blank cell**: `strings.Repeat(" ", w)`.
 - **Empty-day cell**: `padRight("—", w)` on row 0 only; blank cells after that.
   An entry row is emitted only if some day has an entry at that index, so a
   week whose busiest day has two entries renders exactly two entry rows.
-- **Day-total cell**: `padLeft(projects.FormatHours(day.Total)+"h", w-1) + " "`.
-  Right-aligning to `w-1` lines the total's right edge up with the entries'
-  hours, which also end at `w-1`, rather than with the marker gutter.
+- **Day-total cell**: `padLeft(projects.FormatHours(day.Total)+"h", w)`.
+  Right-aligning to `w` lines the total's right edge up with the entries'
+  hours, which also end at `w`.
 - Colors: none. Do not create a palette in this file.
 
 ### `internal/cli/root.go`
@@ -471,10 +458,9 @@ past:    -w N, N >= 1, every day complete
 ### Session → day
 
 ```text
-counted when:   Start in [start, end)
+counted when:   End != nil AND Start in [start, end)
 assigned to:    the local calendar date of Start; never split at midnight
-seconds:        ended  -> max(Duration, 0)
-                running -> clamp(now, Start, end) - Start, floored, min 0
+seconds:        max(Rounded, 0)   (billable; never Duration; running skipped)
 summed:         same project, same day -> one entry
 ordered:        seconds desc, then project name asc
 ```
@@ -482,30 +468,30 @@ ordered:        seconds desc, then project name asc
 ### Canonical rendering
 
 Pinned clock: Wednesday 2026-12-02 14:05 local (the current week is
-2026-11-30 through 2026-12-06). Fixture sessions:
+2026-11-30 through 2026-12-06). Fixture sessions (each ended, `Rounded` equal
+to the seconds shown):
 
-| Project | Start (local) | Seconds | Running |
-|---|---|---|---|
-| leenix | Mon 11-30 09:00 | 12600 | no |
-| blog | Mon 11-30 10:00 | 3600 | no |
-| grind | Tue 12-01 09:00 | 14400 | no |
-| ledger | Tue 12-01 13:00 | 2700 | no |
-| leenix | Wed 12-02 09:00 | 7200 | no |
-| grind | Wed 12-02 12:35 | 5400 (elapsed to now) | yes |
+| Project | Start (local) | Rounded seconds |
+|---|---|---|
+| leenix | Mon 11-30 09:00 | 12600 |
+| blog | Mon 11-30 10:00 | 3600 |
+| grind | Tue 12-01 09:00 | 14400 |
+| ledger | Tue 12-01 13:00 | 2700 |
+| leenix | Wed 12-02 09:00 | 7200 |
 
-`NameWidth` is 6 (`leenix`), so each column is 14 runes wide. Exact bytes:
+`NameWidth` is 6 (`leenix`), so each column is 13 runes wide. Exact bytes:
 
 ```text
 Week: 2026-11-30 (Mon) through 2026-12-06 (Sun)
 
-Mon 11-30       Tue 12-01       Wed 12-02       Thu 12-03       Fri 12-04       Sat 12-05       Sun 12-06
---------------  --------------  --------------  --------------  --------------  --------------  --------------
-leenix  3.50h   grind   4.00h   leenix  2.00h   —               —               —               —
-blog    1.00h   ledger  0.75h   grind   1.50h*
---------------  --------------  --------------  --------------  --------------  --------------  --------------
-        4.50h           4.75h           3.50h           0.00h           0.00h           0.00h           0.00h
+Mon 11-30      Tue 12-01      Wed 12-02      Thu 12-03      Fri 12-04      Sat 12-05      Sun 12-06
+-------------  -------------  -------------  -------------  -------------  -------------  -------------
+leenix  3.50h  grind   4.00h  leenix  2.00h  —              —              —              —
+blog    1.00h  ledger  0.75h
+-------------  -------------  -------------  -------------  -------------  -------------  -------------
+        4.50h          4.75h          2.00h          0.00h          0.00h          0.00h          0.00h
 
-Week total: 12.75h
+Week total: 11.25h
 ```
 
 The file ends with a single newline after the week-total line. No line has
@@ -562,23 +548,21 @@ everywhere.
   one day produce one entry of 3600+1800 seconds.
 - **`TestBuildOrdersBySecondsThenName`** — a day with `zed` 1h, `alpha` 2h and
   `beta` 1h orders `alpha`, `beta`, `zed`.
-- **`TestBuildRunningSessionElapsed`** — `End == nil`, started 90 minutes
-  before the pinned now, contributes 5400 seconds, `Running == true`, and is
-  included in the day total and the week total.
-- **`TestBuildRunningSessionClampedInPastWeek`** — a session started 20 days
-  ago and still running appears in its own week with `weekEnd - Start`
-  seconds, not 20 days' worth.
+- **`TestBuildExcludesRunningSession`** — an `End == nil` session started 90
+  minutes before the pinned now contributes nothing: it is absent from every
+  day, the day totals and the week total (REQ-016). The same project's ended
+  session still appears.
 - **`TestBuildCrossesMidnightStaysOnStartDay`** — a session starting Sunday
   23:00 and ending Monday 02:00 contributes all 10800 seconds to Sunday and
   nothing to Monday (AC-006).
 - **`TestBuildIgnoresOutsideWindow`** — a session that starts the Monday after
   the window contributes nothing; a session starting exactly at `start`
   counts.
-- **`TestBuildUsesDurationNotRounded`** — Duration 3600, Rounded 5400 → the
-  entry is 3600 (AC-013).
+- **`TestBuildUsesRoundedNotDuration`** — Duration 3600, Rounded 5400 → the
+  entry is 5400 (AC-013).
 - **`TestBuildInvoicedAndUninvoicedIdentical`** — one invoiced and one
-  uninvoiced session of equal length on the same project and day sum with
-  `Running == false` and no distinguishing field (AC-009).
+  uninvoiced session of equal length on the same project and day sum with no
+  distinguishing field (AC-009).
 - **`TestBuildFilterOneProject`** — with `Project: "leenix"`, no other
   project's name appears anywhere in `Sheet.Days`, `Filter == "leenix"`, and
   `NameWidth` reflects only `leenix`.
@@ -587,7 +571,7 @@ everywhere.
 - **`TestBuildNameWidthCapped`** — a 20-rune project name yields
   `NameWidth == 12`; a 4-rune name yields 4.
 - **`TestBuildZeroSecondSessionStillAppears`** — an ended session with
-  Duration 0 produces an entry with 0 seconds (REQ-018).
+  `Rounded` 0 produces an entry with 0 seconds (REQ-018).
 - **`TestBuildTotalEqualsDayTotals`** — `sheet.Total` equals the sum of
   `Days[].Total` for a mixed fixture.
 
@@ -611,7 +595,8 @@ rest.
   there (AC-003). Also assert the empty-past wording with no sessions.
 - **`TestTimesheetSumsSameDay`** — two `blog` sessions on one day render once
   at `1.50h` (AC-004).
-- **`TestTimesheetRunningSession`** — running `grind` renders `grind   1.50h*`
+- **`TestTimesheetExcludesRunningSession`** — a running `grind` session does not
+  appear and leaves no `*`; the project still renders via its ended sessions
   (AC-005).
 - **`TestTimesheetCrossesMidnight`** — Sunday 23:00 → Monday 02:00 renders
   3.00h on the Sunday column and Monday is `—` (AC-006).
@@ -672,9 +657,9 @@ None. Two clarifications that are not deviations:
   week, Monday first, and `grind timesheet leenix` filters to one project.
 - `-w N` selects the complete week N weeks back; `-w abc` exits 1 with the
   timesheet-specific example.
-- Ended sessions contribute `Duration`; running sessions contribute elapsed,
-  clamped to their week, and are marked `*` in a reserved gutter so no row is
-  ever wider than another.
+- Ended sessions contribute `Rounded` (the billable figure), never `Duration`.
+  A running session has no `Rounded` yet and is omitted, so no entry carries a
+  running marker.
 - Cross-midnight sessions stay on their start day. Same-project same-day
   sessions are summed. Empty days show `—` on the first entry row.
 - An empty week prints one line and exits 0.

@@ -31,8 +31,9 @@ record of the work.
 ## 3. Goals
 
 - Show every day of a week as a column, Monday through Sunday, in local time.
-- Show, per day, each project worked and the hours spent on it.
-- Make the current week's in-progress session visible while it is running.
+- Show, per day, each project worked and the billable hours spent on it.
+- Count the same rounded billing figure an invoice charges, so a sheet total
+  reconciles with an invoice for the same sessions.
 - Reuse the existing `-w` week-selection flag so one mental model covers both
   `hwd` and `timesheet`.
 - Produce output that reads the same when piped to a file as when shown on a
@@ -40,8 +41,9 @@ record of the work.
 
 ## 4. Non-Goals
 
-- Not a replacement for `hwd`: no money, no billable/worked split, no
-  invoiced/unbilled totals, no finished-project block.
+- Not a replacement for `hwd`: no money, no worked-vs-billable split (the sheet
+  shows billable hours only), no invoiced/unbilled totals, no finished-project
+  block.
 - Does not write, commit, or modify anything. Strictly read-only.
 - Does not mark or unmark sessions invoiced.
 - Does not list individual sittings. Multiple sessions on the same project and
@@ -107,20 +109,20 @@ names are the thing you act on.
 - **REQ-012**: A session is assigned to the local calendar day of its `Start`.
   A session running across midnight belongs entirely to its start day; it is
   not split.
-- **REQ-013**: Ended sessions contribute `Session.Duration` seconds — actual
-  time worked, never `Session.Rounded`.
+- **REQ-013**: Ended sessions contribute `Session.Rounded` seconds — the
+  frozen billable figure an invoice charges, never `Session.Duration`. This is
+  what makes a sheet total reconcile with an invoice for the same sessions.
 - **REQ-014**: Invoiced and uninvoiced ended sessions contribute identically.
   No invoiced marker shall appear.
 - **REQ-015**: Multiple sessions for the same project on the same local day
   shall be summed into one entry.
-- **REQ-016**: A running session (`End == nil`) counts as `clamp(now, Start,
-  weekEnd) - Start`, floored to whole seconds and never negative. In the
-  current week this is elapsed time since start; in a past week it is capped at
-  that week's end.
-- **REQ-017**: Any entry containing a running session shall be marked with a
-  trailing `*` after its hours.
-- **REQ-018**: A project with at least one in-window session shall appear even
-  if its summed time is zero seconds.
+- **REQ-016**: A running session (`End == nil`) is excluded entirely. It has no
+  `Rounded` value until `grind save` ends it, so it is not billable and does not
+  appear — the sheet never shows a figure no invoice could later reproduce.
+- **REQ-017**: Because only ended sessions appear, no entry carries a
+  running/in-progress marker.
+- **REQ-018**: A project with at least one in-window, ended session shall appear
+  even if its summed rounded time is zero seconds.
 
 ### Layout
 
@@ -131,7 +133,7 @@ names are the thing you act on.
   followed by a rule line of dashes.
 - **REQ-021**: Within a column, each entry is one line: the project name
   padded to the column's name width, then the hours formatted as `%.2f` with a
-  trailing `h`, right-aligned in a six-character field, then `*` if running.
+  trailing `h`, right-aligned in a six-character field.
 - **REQ-022**: The name width shall be the longest project name across all
   entries in the week, capped at 12 runes. A name longer than the cap shall be
   truncated to 11 runes plus `…`. The cap is the same in every column so the
@@ -204,11 +206,10 @@ type Week struct {
     Past  bool      // true when -w >= 1
 }
 
-// Entry is one project's total for one local day.
+// Entry is one project's billable total for one local day.
 type Entry struct {
-    Project   string
-    Seconds   int64
-    Running   bool // at least one running session contributed
+    Project string
+    Seconds int64 // Σ Session.Rounded; no running session contributes
 }
 
 // Day is one column.
@@ -267,9 +268,9 @@ actual alignment; the name field width is shared across all columns.)
   complete (no partially-elided week).
 - **AC-004**: Given two sessions on `blog` on the same day, 1h and 0.5h, When
   the command runs, Then `blog` appears once that day at `1.50h`.
-- **AC-005**: Given a running session on `grind` started 90 minutes ago in the
-  current week, When the command runs, Then today's column shows `grind` at
-  `1.50h*` and the day total includes it.
+- **AC-005**: Given a running session on `grind` in the current week, When the
+  command runs, Then `grind` does not appear for that session and the day and
+  week totals exclude it — a running session has no `Rounded` until it is saved.
 - **AC-006**: Given a session started Sunday 23:00 and ended Monday 02:00,
   When the sheet for the Monday-first week containing Sunday runs, Then the
   full 3h appears on Sunday and no time appears on Monday.
@@ -288,7 +289,8 @@ actual alignment; the name field width is shared across all columns.)
   renders, Then the name is truncated to 11 characters plus `…` and every
   column keeps the same name width.
 - **AC-013**: Given a session with `Duration` 3600 and `Rounded` 5400, When the
-  sheet renders, Then the entry shows `1.00h`.
+  sheet renders, Then the entry shows `1.50h` — the rounded figure, not the raw
+  duration.
 - **AC-014**: Given a day with sessions, When the sheet renders, Then no line
   ends with a trailing space.
 - **AC-015**: Given `grind timesheet leenix`, When the command runs, Then only
